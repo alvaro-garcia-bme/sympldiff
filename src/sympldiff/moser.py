@@ -1,6 +1,27 @@
-from typing import Tuple, List, Union
+from typing import Tuple, List, Union, Dict
 import numpy as np
-from .operators import SymplecticCurlDiffeo3D_NP, eval_sobolev_stream_2d_np
+import torch
+from .operators import (
+    SymplecticCurlDiffeo3D_NP,
+    eval_sobolev_stream_2d_np,
+    eval_sobolev_stream_2d_torch,
+    eval_sobolev_stream_2d_pair_torch,
+)
+
+_MOSER_MASK_CACHE: Dict[Tuple[str, torch.dtype], Tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def _get_moser_masks(device: torch.device, dtype: torch.dtype) -> Tuple[torch.Tensor, torch.Tensor]:
+    key = (str(device), dtype)
+    cached = _MOSER_MASK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    with torch.no_grad():
+        ma = torch.tensor([1.0, 0.0, 1.0, 0.0], device=device, dtype=dtype)
+        mb = torch.tensor([0.0, 1.0, 0.0, 1.0], device=device, dtype=dtype)
+    if len(_MOSER_MASK_CACHE) < 64:
+        _MOSER_MASK_CACHE[key] = (ma, mb)
+    return ma, mb
 
 
 def _mobius_1d_forward_and_jac(
@@ -236,3 +257,125 @@ class MoserCompressibleSymplecticDiffeo3D_NP:
         prescribed_rho = (dx1_dx * dy2_dy * dz3_dz).reshape(X.shape)
         det_d_rho = np.linalg.det(J).reshape(X.shape)
         return det_d_rho, prescribed_rho
+
+
+def _mobius_ab_torch(
+    v1: torch.Tensor,
+    v2: torch.Tensor,
+    coeffs_2d: torch.Tensor,
+    freqs: Tuple[int, ...] = (1, 2),
+    bc_mode: str = "compact_dirichlet",
+    max_g: float = 0.65,
+    margin: float = 0.25
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Computes bounded Mobius parameters (a, b) with |a|, |b| < tanh(max_g) < 1."""
+    mask_a, mask_b = _get_moser_masks(coeffs_2d.device, v1.dtype)
+    c_w = coeffs_2d.to(dtype=v1.dtype)
+
+    ga_raw, gb_raw = eval_sobolev_stream_2d_pair_torch(
+        v1, v2, c_w * mask_a, c_w * mask_b,
+        freqs=freqs, bc_mode=bc_mode, aniso_scale=3.141592653589793, margin=margin
+    )
+
+    a = torch.tanh(max_g * torch.tanh(ga_raw / max_g))
+    b = torch.tanh(max_g * torch.tanh(gb_raw / max_g))
+    return a, b
+
+
+def _mobius_1d_forward_torch(
+    u: torch.Tensor,
+    v1: torch.Tensor,
+    v2: torch.Tensor,
+    coeffs_2d: torch.Tensor,
+    freqs: Tuple[int, ...] = (1, 2),
+    bc_mode: str = "compact_dirichlet",
+    max_g: float = 0.65,
+    margin: float = 0.25
+) -> torch.Tensor:
+    """Strictly monotone 1D Mobius-Dacorogna coordinate warp on [-1, 1]."""
+    a, b = _mobius_ab_torch(v1, v2, coeffs_2d, freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+    u2 = u * u
+    w = ((1.0 + b) * u) / (1.0 + b * u2)
+    u_new = (w + a) / (1.0 + a * w)
+    return u_new
+
+
+def _mobius_1d_inverse_torch(
+    u_new: torch.Tensor,
+    v1: torch.Tensor,
+    v2: torch.Tensor,
+    coeffs_2d: torch.Tensor,
+    freqs: Tuple[int, ...] = (1, 2),
+    bc_mode: str = "compact_dirichlet",
+    max_g: float = 0.65,
+    margin: float = 0.25
+) -> torch.Tensor:
+    """Closed-form analytical inverse of the 1D Mobius coordinate warp on [-1, 1]."""
+    a, b = _mobius_ab_torch(v1, v2, coeffs_2d, freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+    u_clamped = torch.clamp(u_new, min=-1.0, max=1.0)
+    denom_w = torch.clamp(1.0 - a * u_clamped, min=1e-5)
+    w = torch.clamp((u_clamped - a) / denom_w, min=-1.0, max=1.0)
+    disc = torch.clamp((1.0 + b) ** 2 - 4.0 * b * (w * w), min=1e-7)
+    denom_root = torch.clamp(1.0 + b + torch.sqrt(disc), min=1e-5)
+    return torch.clamp((2.0 * w) / denom_root, min=-1.0, max=1.0)
+
+
+def moser_density_forward_torch(
+    X: torch.Tensor,
+    Y: torch.Tensor,
+    Z: torch.Tensor,
+    density_coeffs: torch.Tensor,
+    freqs: Tuple[int, ...] = (1, 2),
+    bc_mode: str = "compact_dirichlet",
+    max_g: float = 0.65,
+    margin: float = 0.25
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Differentiable 3D triangular Mobius density diffeomorphism (det(J) > 0 everywhere).
+
+    Supports density_coeffs of shape (B, 3, F, F, 4) or (3, F, F, 4).
+    """
+    unbatched = (density_coeffs.ndim == 4)
+    if unbatched:
+        x = X.unsqueeze(0)
+        y = Y.unsqueeze(0)
+        z = Z.unsqueeze(0)
+        dc = density_coeffs.unsqueeze(0)
+    else:
+        x, y, z, dc = X, Y, Z, density_coeffs
+
+    x1 = _mobius_1d_forward_torch(x, y, z, dc[:, 0], freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+    y1 = _mobius_1d_forward_torch(y, x1, z, dc[:, 1], freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+    z1 = _mobius_1d_forward_torch(z, x1, y1, dc[:, 2], freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+
+    if unbatched:
+        return x1.squeeze(0), y1.squeeze(0), z1.squeeze(0)
+    return x1, y1, z1
+
+
+def moser_density_inverse_torch(
+    X1: torch.Tensor,
+    Y1: torch.Tensor,
+    Z1: torch.Tensor,
+    density_coeffs: torch.Tensor,
+    freqs: Tuple[int, ...] = (1, 2),
+    bc_mode: str = "compact_dirichlet",
+    max_g: float = 0.65,
+    margin: float = 0.25
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Exact closed-form analytical inverse of the 3D Mobius density diffeomorphism."""
+    unbatched = (density_coeffs.ndim == 4)
+    if unbatched:
+        x1 = X1.unsqueeze(0)
+        y1 = Y1.unsqueeze(0)
+        z1 = Z1.unsqueeze(0)
+        dc = density_coeffs.unsqueeze(0)
+    else:
+        x1, y1, z1, dc = X1, Y1, Z1, density_coeffs
+
+    z = _mobius_1d_inverse_torch(z1, x1, y1, dc[:, 2], freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+    y = _mobius_1d_inverse_torch(y1, x1, z, dc[:, 1], freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+    x = _mobius_1d_inverse_torch(x1, y, z, dc[:, 0], freqs=freqs, bc_mode=bc_mode, max_g=max_g, margin=margin)
+
+    if unbatched:
+        return x.squeeze(0), y.squeeze(0), z.squeeze(0)
+    return x, y, z

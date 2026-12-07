@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sympldiff"
-version = "0.1.0"
-description = "Exact Volume-Preserving Diffeomorphic Registration and Symplectic Shear Splitting with O(1)-Memory Reversible Autograd in PyTorch"
+version = "1.0.0"
+description = "Universal Clinical Foundation Model for 3D Deformable Brain MRI Registration with Exact Zero Folding Guarantees and O(1) Reversible Autograd in PyTorch"
 readme = "README.md"
 authors = [
     { name = "Alvaro Garcia", email = "alvaro.garcia.bme@gmail.com" }
@@ -22,9 +22,11 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 keywords = [
     "diffeomorphic-registration",
+    "foundation-model",
     "symplectic-geometry",
     "volume-preserving",
     "reversible-autograd",
@@ -38,9 +40,15 @@ dependencies = [
     "torch>=2.0.0",
     "numpy>=1.22.0",
     "scipy>=1.9.0",
+    "nibabel>=4.0.0",
+    "tqdm>=4.64.0",
 ]
 
 [project.optional-dependencies]
+harvest = [
+    "nilearn>=0.10.0",
+    "requests>=2.28.0",
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
@@ -51,6 +59,10 @@ docs = [
     "mkdocstrings[python]>=0.20.0",
 ]
 
+[project.scripts]
+sympldiff-register = "sympldiff.cli:main"
+sympldiff = "sympldiff.cli:dispatch_main"
+
 [project.urls]
 "Homepage" = "https://github.com/alvaro-garcia-bme/sympldiff"
 "Bug Tracker" = "https://github.com/alvaro-garcia-bme/sympldiff/issues"
@@ -58,6 +70,9 @@ docs = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+sympldiff = ["weights/*.pt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

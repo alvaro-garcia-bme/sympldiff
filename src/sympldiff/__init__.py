@@ -1,4 +1,7 @@
-__version__ = "0.1.0"
+# -*- coding: utf-8 -*-
+"""SymplDiff: Universal Clinical Foundation Model for 3D Deformable Brain MRI Registration."""
+
+__version__ = "1.0.0"
 __author__ = "Alvaro Garcia"
 __license__ = "MIT"
 
@@ -17,9 +20,25 @@ from .metrics import (
     compute_jacobian_condition_number,
     compute_sobolev_h2_norm,
 )
+from .models.symplnet import SymplNet3D
+from .losses import (
+    LNCCLoss3D,
+    MultiScaleLNCCLoss3D,
+    MINDLoss3D,
+    InverseConsistencyLoss,
+    AnatomicalDiceLoss,
+    HamiltonianSobolevLoss,
+    CompositeFoundationLoss,
+)
+from .api import register, load_model, apply_deformation, warp_segmentation
 
 __all__ = [
     "__version__",
+    "register",
+    "load_model",
+    "apply_deformation",
+    "warp_segmentation",
+    "SymplNet3D",
     "SymplecticDiffeo3D",
     "ReversibleSymplecticCurlFunction",
     "SymplecticCurlDiffeo3D_NP",
@@ -33,4 +52,11 @@ __all__ = [
     "compute_folding_percentage",
     "compute_jacobian_condition_number",
     "compute_sobolev_h2_norm",
+    "LNCCLoss3D",
+    "MultiScaleLNCCLoss3D",
+    "MINDLoss3D",
+    "InverseConsistencyLoss",
+    "AnatomicalDiceLoss",
+    "HamiltonianSobolevLoss",
+    "CompositeFoundationLoss",
 ]
